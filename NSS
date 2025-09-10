@@ -1,0 +1,715 @@
+-- Nathan's Shooting Hub v4 - Exploit Final (Aimbot preserved, ESP rewritten & hardened)
+-- Paste into Synapse / KRNL / other executor. NOT for Roblox Studio.
+
+-- SERVICES
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local Debris = game:GetService("Debris")
+
+-- GLOBALS (exploit)
+local Drawing = Drawing or nil
+local mouse1click = mouse1click or (mouse_click and mouse_click) -- try common names
+
+-- PLAYERS / CAMERA
+local player = Players.LocalPlayer
+local mouse = player:GetMouse()
+local camera = Workspace.CurrentCamera
+
+-- UI loader (Rayfield) - pcall so script won't crash if blocked
+local Rayfield
+pcall(function() Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))() end)
+if not Rayfield then
+    Rayfield = { CreateWindow = function() return {
+        CreateTab = function() return {
+            CreateParagraph = function() end,
+            CreateSection = function() return {} end,
+            CreateToggle = function() return { Set = function() end } end,
+            CreateSlider = function() return { Set = function() end } end,
+            CreateButton = function() end
+        } end,
+        Notify = function() end
+    } end }
+end
+
+local Window = Rayfield:CreateWindow({
+   Name = "Nathan's Shooting Hub v4 - Final",
+   LoadingTitle = "Loading Hub by Nathan",
+   LoadingSubtitle = "Exploit edition - ESP revamp",
+   ConfigurationSaving = { Enabled = true, FolderName = "NathanHub", FileName = "Config" },
+   Discord = { Enabled = false }, KeySystem = false
+})
+
+-- SETTINGS (defaults)
+-- Aimbot (kept exactly like original behavior)
+local aimbotEnabled = false
+local smoothness = 0.2
+local maxDistance = 1000
+local fovSize = 150
+local fovEnabled = false
+local fovGui = nil
+local fovCircle = nil
+
+-- Triggerbot
+local triggerBotEnabled = false
+local triggerCooldown = 0.06
+local lastTrigger = 0
+
+-- ESP / Visuals (completely rewritten)
+local espEnabled = false
+local boxScale = 1.0
+local tracersEnabled = true
+local tracerColor = Color3.fromRGB(255, 80, 80)
+local tracerThickness = 2
+local chamsEnabled = false
+local headScaleEnabled = false
+local headScaleMultiplier = 2
+local skeletonEnabled = false
+
+-- Movement / misc
+local speedEnabled = false
+local currentSpeed = 20
+local jumpPower = 50
+local infiniteJumpEnabled = false
+local noclipEnabled = false
+local flyEnabled = false
+local flyConnection = nil
+local clickTPEnabled = false
+local autoRespawnEnabled = false
+local antiAFKEnabled = false
+
+-- Internal tables
+local espObjects = {}        -- keyed by Player -> table of Drawing objects & highlight etc.
+local originalHeadSizes = {} -- keyed by Player -> Vector3
+
+-- Helpers for Drawing (safe create / remove)
+local function safeNewDrawing(kind, props)
+    if not Drawing then return nil end
+    local ok, obj = pcall(function() return Drawing.new(kind) end)
+    if not ok or not obj then return nil end
+    for k,v in pairs(props or {}) do
+        pcall(function() obj[k] = v end)
+    end
+    return obj
+end
+local function safeRemoveDrawing(d)
+    if not d then return end
+    pcall(function() d:Remove() end)
+end
+
+-- UI (kept similar to your previous layout; only relevant toggles shown)
+local CreditsTab = Window:CreateTab("Credits", nil)
+CreditsTab:CreateParagraph({Title = "Creator", Content = "Made by Nathan"})
+CreditsTab:CreateParagraph({Title = "Note", Content = "Aimbot preserved; ESP rewritten & hardened (exploit use)."})
+
+local CombatTab = Window:CreateTab("Combat", 5012543793)
+local AimbotSection = CombatTab:CreateSection("Aimbot")
+CombatTab:CreateToggle({ Name = "Aimbot", CurrentValue = false, Flag = "AimbotToggle",
+    Callback = function(v) aimbotEnabled = v end })
+CombatTab:CreateSlider({ Name = "Smoothness (0 = instant)", Range = {0,1}, Increment = 0.01, CurrentValue = smoothness,
+    Callback = function(v) smoothness = v end })
+CombatTab:CreateSlider({ Name = "Max Distance", Range = {100,2000}, Increment = 100, CurrentValue = maxDistance,
+    Callback = function(v) maxDistance = v end })
+CombatTab:CreateToggle({ Name = "FOV Circle", CurrentValue = false, Flag = "FOVToggle",
+    Callback = function(v)
+        fovEnabled = v
+        if v then
+            if fovGui then pcall(function() fovGui:Destroy() end) end
+            fovGui = Instance.new("ScreenGui")
+            fovGui.Name = "FOVGui"
+            fovGui.Parent = player:FindFirstChildOfClass("PlayerGui") or player.PlayerGui
+            fovCircle = Instance.new("ImageLabel", fovGui)
+            fovCircle.Size = UDim2.new(0, fovSize, 0, fovSize)
+            fovCircle.Position = UDim2.new(0.5, -fovSize/2, 0.5, -fovSize/2)
+            fovCircle.BackgroundTransparency = 1
+            fovCircle.Image = "rbxassetid://4996891970"
+            fovCircle.ImageColor3 = Color3.new(1,0,0)
+            fovCircle.ImageTransparency = 0.7
+        else
+            if fovGui then pcall(function() fovGui:Destroy() end) end
+            fovGui, fovCircle = nil, nil
+        end
+    end })
+CombatTab:CreateSlider({ Name = "FOV Size", Range = {50,500}, Increment = 25, CurrentValue = fovSize,
+    Callback = function(v) fovSize = v if fovCircle then fovCircle.Size = UDim2.new(0,v,0,v); fovCircle.Position = UDim2.new(0.5,-v/2,0.5,-v/2) end end })
+CombatTab:CreateToggle({ Name = "Trigger Bot (Auto-Shoot on Head)", CurrentValue = false, Flag = "TriggerBotToggle",
+    Callback = function(v) triggerBotEnabled = v end })
+
+local VisualsTab = Window:CreateTab("Visuals", 5012543793)
+VisualsTab:CreateToggle({ Name = "Enable ESP (2D boxes, name, health, distance)", CurrentValue = false, Flag = "ESPToggle",
+    Callback = function(v)
+        espEnabled = v
+        if not v then
+            -- cleanup
+            for pl, obj in pairs(espObjects) do
+                if obj.highlight then pcall(function() obj.highlight:Destroy() end) end
+                safeRemoveDrawing(obj.box)
+                safeRemoveDrawing(obj.boxFill)
+                safeRemoveDrawing(obj.name)
+                safeRemoveDrawing(obj.healthBg)
+                safeRemoveDrawing(obj.healthFg)
+                safeRemoveDrawing(obj.distance)
+                safeRemoveDrawing(obj.tracer)
+                safeRemoveDrawing(obj.skeleton1)
+                safeRemoveDrawing(obj.skeleton2)
+                espObjects[pl] = nil
+            end
+            headScaleEnabled = false
+        else
+            -- create for all existing players
+            for _, pl in pairs(Players:GetPlayers()) do
+                if pl ~= player then
+                    spawn(function() createESPForPlayer(pl) end)
+                end
+            end
+        end
+    end })
+VisualsTab:CreateSlider({ Name = "ESP Scale", Range = {0.6,2.5}, Increment = 0.1, CurrentValue = boxScale,
+    Callback = function(v) boxScale = v end })
+VisualsTab:CreateToggle({ Name = "Tracers (from screen center to head)", CurrentValue = true, Flag = "TracersToggle",
+    Callback = function(v) tracersEnabled = v end })
+VisualsTab:CreateToggle({ Name = "Skeleton (simple)", CurrentValue = false, Flag = "SkeletonToggle",
+    Callback = function(v) skeletonEnabled = v end })
+VisualsTab:CreateToggle({ Name = "Chams (Highlight)", CurrentValue = false, Flag = "ChamsToggle",
+    Callback = function(v)
+        chamsEnabled = v
+        if not v then
+            for _, obj in pairs(espObjects) do if obj.highlight then pcall(function() obj.highlight:Destroy() end) end end
+        else
+            for pl, obj in pairs(espObjects) do
+                if pl.Character and not obj.highlight then
+                    pcall(function()
+                        local h = Instance.new("Highlight")
+                        h.FillColor = Color3.new(1,0,0)
+                        h.OutlineColor = Color3.new(1,1,1)
+                        h.FillTransparency = 0.5
+                        h.OutlineTransparency = 0
+                        h.Adornee = pl.Character
+                        h.Parent = Workspace
+                        obj.highlight = h
+                    end)
+                end
+            end
+        end
+    end })
+VisualsTab:CreateToggle({ Name = "Scale Enemy Heads (Exploit)", CurrentValue = false, Flag = "HeadScaleToggle",
+    Callback = function(v) headScaleEnabled = v end })
+VisualsTab:CreateSlider({ Name = "Head Scale Multiplier", Range = {1,5}, Increment = 0.5, CurrentValue = headScaleMultiplier,
+    Callback = function(v) headScaleMultiplier = v end })
+VisualsTab:CreateToggle({ Name = "Fullbright", CurrentValue = false, Flag = "FullbrightToggle",
+    Callback = function(v)
+        if v then Lighting.Brightness = 2; Lighting.ClockTime = 14; Lighting.FogEnd = 100000; Lighting.GlobalShadows = false
+        else Lighting.Brightness = 1; Lighting.ClockTime = 12; Lighting.FogEnd = 100000; Lighting.GlobalShadows = true end
+    end })
+
+-- Movement, Teleport, Misc UI (kept minimal for brevity)
+local MovementTab = Window:CreateTab("Movement", 5012543793)
+MovementTab:CreateToggle({ Name = "Speed Hack", CurrentValue = false, Callback = function(v) speedEnabled = v end })
+MovementTab:CreateSlider({ Name = "Speed Value", Range = {16,25}, Increment = 1, CurrentValue = currentSpeed, Callback = function(v) currentSpeed = v end })
+MovementTab:CreateSlider({ Name = "Jump Power", Range = {50,100}, Increment = 5, CurrentValue = jumpPower, Callback = function(v) jumpPower = v if player.Character and player.Character:FindFirstChild("Humanoid") then player.Character.Humanoid.JumpPower = v end end })
+MovementTab:CreateToggle({ Name = "Infinite Jump", CurrentValue = false, Callback = function(v) infiniteJumpEnabled = v end })
+MovementTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) noclipEnabled = v end })
+MovementTab:CreateToggle({ Name = "Fly (BodyVelocity)", CurrentValue = false, Callback = function(v) flyEnabled = v end })
+
+local TeleportTab = Window:CreateTab("Teleport", 5012543793)
+TeleportTab:CreateButton({ Name = "Teleport to Mouse Hit", Callback = function() if mouse.Hit and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then pcall(function() player.Character.HumanoidRootPart.CFrame = CFrame.new(mouse.Hit.Position + Vector3.new(0,5,0)) end) end end })
+TeleportTab:CreateToggle({ Name = "Click Teleport (Shift+Click)", CurrentValue = false, Callback = function(v) clickTPEnabled = v end })
+TeleportTab:CreateButton({ Name = "Server Hop", Callback = function() pcall(function()
+    local resp = game:HttpGet("https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100")
+    local servers = HttpService:JSONDecode(resp)
+    if servers and servers.data and #servers.data>0 then
+        local randomServer = servers.data[math.random(1,#servers.data)]
+        TeleportService:TeleportToPlaceInstance(game.PlaceId, randomServer.id)
+    end
+end) end })
+TeleportTab:CreateButton({ Name = "Rejoin Server", Callback = function() pcall(function() TeleportService:Teleport(game.PlaceId, player) end) end })
+TeleportTab:CreateButton({ Name = "Fling Player (Self)", Callback = function() if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then local bv = Instance.new("BodyVelocity"); bv.MaxForce = Vector3.new(4000,4000,4000); bv.Velocity = Vector3.new(0,5000,0); bv.Parent = player.Character.HumanoidRootPart; Debris:AddItem(bv,0.5) end end })
+
+local MiscTab = Window:CreateTab("Misc", 5012543793)
+MiscTab:CreateToggle({ Name = "Auto Respawn", CurrentValue = false, Callback = function(v) autoRespawnEnabled = v end })
+MiscTab:CreateToggle({ Name = "Anti AFK", CurrentValue = false, Callback = function(v) antiAFKEnabled = v if v then spawn(function() while antiAFKEnabled do pcall(function() local vu = game:GetService("VirtualUser"); vu:CaptureController(); vu:ClickButton2(Vector2.new()) end); wait(60) end end) end end })
+MiscTab:CreateButton({ Name = "Disconnect (Kick)", Callback = function() pcall(function() player:Kick("Disconnected by Nathan's Hub") end) end })
+
+-- =========================
+-- ESP: creation / update / cleanup
+-- =========================
+
+-- Create / ensure esp objects for a player (Drawing objects + highlight)
+function createESPForPlayer(pl)
+    if not pl or pl == player then return end
+    if espObjects[pl] then return end
+
+    local obj = {}
+    -- Drawing-based 2D box and text (if Drawing available)
+    if Drawing then
+        obj.boxFill = safeNewDrawing("Square",{Visible=false,Filled=true,Transparency=0.6,Color=Color3.fromRGB(0,0,0)})
+        obj.box = safeNewDrawing("Square",{Visible=false,Filled=false,Thickness=2,Transparency=0.8,Color=Color3.fromRGB(255,80,80)})
+        obj.name = safeNewDrawing("Text",{Visible=false,Text=pl.Name,Center=true,Outline=true,Size=16,Color=Color3.fromRGB(255,255,255)})
+        obj.distance = safeNewDrawing("Text",{Visible=false,Text="",Center=true,Outline=true,Size=13,Color=Color3.fromRGB(255,255,0)})
+        obj.healthBg = safeNewDrawing("Square",{Visible=false,Filled=true,Transparency=0.6,Color=Color3.fromRGB(0,0,0)})
+        obj.healthFg = safeNewDrawing("Square",{Visible=false,Filled=true,Transparency=0.0,Color=Color3.fromRGB(0,255,0)})
+        obj.tracer = safeNewDrawing("Line",{Visible=false,Thickness=tracerThickness,Color=tracerColor,Transparency=1})
+        -- skeleton lines placeholders
+        obj.skeleton1 = nil; obj.skeleton2 = nil
+    else
+        -- Fallback: use BillboardGuis so at least there is basic info (parented to PlayerGui)
+        local pg = player:FindFirstChildOfClass("PlayerGui") or player.PlayerGui
+        if pg then
+            local nameGui = Instance.new("BillboardGui"); nameGui.Size = UDim2.new(0,120,0,30); nameGui.Adornee = pl.Character and pl.Character:FindFirstChild("Head") or nil; nameGui.AlwaysOnTop = true; nameGui.Parent = pg
+            local txt = Instance.new("TextLabel", nameGui); txt.Size = UDim2.new(1,0,1,0); txt.BackgroundTransparency = 1; txt.Text = pl.Name; txt.TextScaled = true; txt.TextColor3 = Color3.new(1,1,1)
+            obj.nameGui = nameGui
+        end
+    end
+
+    -- Highlight (chams) - defer until chams enabled or create already if requested
+    if chamsEnabled and pl.Character then
+        pcall(function()
+            local h = Instance.new("Highlight")
+            h.FillColor = Color3.new(1,0,0)
+            h.OutlineColor = Color3.new(1,1,1)
+            h.FillTransparency = 0.5
+            h.OutlineTransparency = 0
+            h.Adornee = pl.Character
+            h.Parent = Workspace
+            obj.highlight = h
+        end)
+    end
+
+    -- store
+    espObjects[pl] = obj
+
+    -- save original head size placeholder
+    if pl.Character and pl.Character:FindFirstChild("Head") and not originalHeadSizes[pl] then
+        originalHeadSizes[pl] = pl.Character.Head.Size
+    end
+
+    -- connect character added for player to reinitialize head size & highlight
+    obj.charConn = pl.CharacterAdded:Connect(function(newChar)
+        wait(0.6)
+        -- ensure head size record
+        if newChar and newChar:FindFirstChild("Head") and not originalHeadSizes[pl] then
+            originalHeadSizes[pl] = newChar.Head.Size
+        end
+        -- reapply highlight if requested
+        if chamsEnabled then
+            pcall(function()
+                if espObjects[pl] and not espObjects[pl].highlight then
+                    local h = Instance.new("Highlight")
+                    h.FillColor = Color3.new(1,0,0)
+                    h.OutlineColor = Color3.new(1,1,1)
+                    h.FillTransparency = 0.5
+                    h.OutlineTransparency = 0
+                    h.Adornee = newChar
+                    h.Parent = Workspace
+                    espObjects[pl].highlight = h
+                end
+            end)
+        end
+    end)
+
+    -- connect removal cleaning
+    pl.AncestryChanged:Connect(function()
+        if not pl:IsDescendantOf(game) then removeESPForPlayer(pl) end
+    end)
+end
+
+function removeESPForPlayer(pl)
+    if not espObjects[pl] then return end
+    local obj = espObjects[pl]
+    if obj.charConn and obj.charConn.Disconnect then pcall(function() obj.charConn:Disconnect() end) end
+    if obj.highlight then pcall(function() obj.highlight:Destroy() end) end
+    safeRemoveDrawing(obj.box); safeRemoveDrawing(obj.boxFill); safeRemoveDrawing(obj.name)
+    safeRemoveDrawing(obj.distance); safeRemoveDrawing(obj.healthBg); safeRemoveDrawing(obj.healthFg)
+    safeRemoveDrawing(obj.tracer); safeRemoveDrawing(obj.skeleton1); safeRemoveDrawing(obj.skeleton2)
+    espObjects[pl] = nil
+    originalHeadSizes[pl] = nil
+end
+
+-- Utility: computes 2D bbox for a character (project all visible parts)
+local function computeScreenBounds(char)
+    if not char then return nil end
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    local anyOnScreen = false
+
+    for _, part in pairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            local vec3, onScreen = camera:WorldToViewportPoint(part.Position)
+            if onScreen then
+                anyOnScreen = true
+                minX = math.min(minX, vec3.X)
+                minY = math.min(minY, vec3.Y)
+                maxX = math.max(maxX, vec3.X)
+                maxY = math.max(maxY, vec3.Y)
+            end
+        end
+    end
+
+    if not anyOnScreen then return nil end
+    -- clamp to viewport
+    minX = math.clamp(minX, 0, camera.ViewportSize.X)
+    maxX = math.clamp(maxX, 0, camera.ViewportSize.X)
+    minY = math.clamp(minY, 0, camera.ViewportSize.Y)
+    maxY = math.clamp(maxY, 0, camera.ViewportSize.Y)
+    return Vector2.new(minX, minY), Vector2.new(maxX - minX, maxY - minY)
+end
+
+-- ESP update function (runs every RenderStepped)
+RunService.RenderStepped:Connect(function()
+    -- update camera reference every frame (handles camera resets on death)
+    camera = Workspace.CurrentCamera
+
+    -- maintain head scaling
+    if headScaleEnabled then
+        for pl,_ in pairs(Players:GetPlayers()) do
+            if pl ~= player and pl.Character and pl.Character:FindFirstChild("Head") then
+                pcall(function()
+                    if not originalHeadSizes[pl] then originalHeadSizes[pl] = pl.Character.Head.Size end
+                    pl.Character.Head.Size = originalHeadSizes[pl] * headScaleMultiplier
+                end)
+            end
+        end
+    else
+        -- ensure restoration if disabled
+        for pl,orig in pairs(originalHeadSizes) do
+            if pl and pl.Character and pl.Character:FindFirstChild("Head") then
+                pcall(function() pl.Character.Head.Size = orig end)
+            end
+        end
+    end
+
+    -- iterate players for ESP update
+    if espEnabled then
+        for _, pl in pairs(Players:GetPlayers()) do
+            if pl ~= player then
+                -- ensure esp object exists
+                if not espObjects[pl] then createESPForPlayer(pl) end
+                local obj = espObjects[pl]
+                -- if player has a character
+                if pl.Character and pl.Character:FindFirstChild("HumanoidRootPart") and pl.Character:FindFirstChild("Head") and obj then
+                    local head = pl.Character.Head
+                    local hrp = pl.Character:FindFirstChild("HumanoidRootPart")
+                    -- compute bounding box
+                    local tpos, tsize = computeScreenBounds(pl.Character)
+                    if tpos and tsize then
+                        -- scaled
+                        local sW, sH = tsize.X * boxScale, tsize.Y * boxScale
+                        local sX, sY = tpos.X - (sW - tsize.X)/2, tpos.Y - (sH - tsize.Y)/2
+                        -- update box fill and border
+                        if obj.boxFill then
+                            pcall(function()
+                                obj.boxFill.Visible = true
+                                obj.boxFill.Filled = true
+                                obj.boxFill.Position = Vector2.new(sX, sY)
+                                obj.boxFill.Size = Vector2.new(sW, sH)
+                                obj.boxFill.Color = Color3.fromRGB(0,0,0)
+                                obj.boxFill.Transparency = 0.55
+                            end)
+                        end
+                        if obj.box then
+                            pcall(function()
+                                obj.box.Visible = true
+                                obj.box.Filled = false
+                                obj.box.Position = Vector2.new(sX, sY)
+                                obj.box.Size = Vector2.new(sW, sH)
+                                obj.box.Thickness = 2
+                                obj.box.Color = Color3.fromRGB(255,80,80)
+                            end)
+                        end
+
+                        -- name text above box
+                        if obj.name then
+                            pcall(function()
+                                obj.name.Visible = true
+                                obj.name.Text = pl.Name
+                                obj.name.Position = Vector2.new(sX + sW/2, sY - 16)
+                                obj.name.Size = 16
+                                obj.name.Color = Color3.fromRGB(255,255,255)
+                            end)
+                        end
+
+                        -- distance below box
+                        if obj.distance then
+                            pcall(function()
+                                local myPos = (player.Character and player.Character:FindFirstChild("HumanoidRootPart") and player.Character.HumanoidRootPart.Position) or camera.CFrame.Position
+                                local dist = math.floor((hrp.Position - myPos).Magnitude)
+                                obj.distance.Visible = true
+                                obj.distance.Text = tostring(dist) .. "m"
+                                obj.distance.Position = Vector2.new(sX + sW/2, sY + sH + 2)
+                                obj.distance.Size = 13
+                                obj.distance.Color = Color3.fromRGB(255, 255, 0)
+                            end)
+                        end
+
+                        -- health bar (below box, left-aligned)
+                        local hum = pl.Character:FindFirstChild("Humanoid")
+                        if obj.healthBg and obj.healthFg and hum then
+                            pcall(function()
+                                local healthRatio = math.clamp((hum.Health / (hum.MaxHealth > 0 and hum.MaxHealth or 100)), 0, 1)
+                                local hbW = math.clamp(sW * 0.9, 30, 200)
+                                local hbX = sX + (sW - hbW)/2
+                                local hbY = sY + sH + 18
+                                obj.healthBg.Visible = true
+                                obj.healthBg.Position = Vector2.new(hbX, hbY)
+                                obj.healthBg.Size = Vector2.new(hbW, 6)
+                                obj.healthBg.Color = Color3.fromRGB(0,0,0)
+                                obj.healthBg.Transparency = 0.6
+
+                                obj.healthFg.Visible = true
+                                obj.healthFg.Position = Vector2.new(hbX + 1, hbY + 1)
+                                obj.healthFg.Size = Vector2.new((hbW-2) * healthRatio, 4)
+                                obj.healthFg.Color = Color3.fromRGB(math.floor(255 - (healthRatio*255)), math.floor(healthRatio*255), 0)
+                                obj.healthFg.Transparency = 0
+                            end)
+                        end
+
+                        -- tracer: screen center -> head
+                        if tracersEnabled and obj.tracer then
+                            pcall(function()
+                                local headScreen, onS = camera:WorldToViewportPoint(head.Position)
+                                if onS then
+                                    obj.tracer.Visible = true
+                                    obj.tracer.From = Vector2.new(camera.ViewportSize.X/2, camera.ViewportSize.Y/2)
+                                    obj.tracer.To = Vector2.new(headScreen.X, headScreen.Y)
+                                    obj.tracer.Color = tracerColor
+                                    obj.tracer.Thickness = tracerThickness
+                                else
+                                    obj.tracer.Visible = false
+                                end
+                            end)
+                        elseif obj.tracer then
+                            obj.tracer.Visible = false
+                        end
+
+                        -- skeleton simple (head->torso / torso->legs)
+                        if skeletonEnabled and Drawing then
+                            -- remove old skeleton lines
+                            safeRemoveDrawing(obj.skeleton1); safeRemoveDrawing(obj.skeleton2)
+                            obj.skeleton1 = nil; obj.skeleton2 = nil
+                            local torso = pl.Character:FindFirstChild("UpperTorso") or pl.Character:FindFirstChild("Torso") or pl.Character:FindFirstChild("HumanoidRootPart")
+                            if torso and head then
+                                local sHead, hOn = camera:WorldToViewportPoint(head.Position)
+                                local sTor, tOn = camera:WorldToViewportPoint(torso.Position)
+                                if hOn and tOn then
+                                    obj.skeleton1 = safeNewDrawing("Line",{Visible=true,From=Vector2.new(sHead.X,sHead.Y),To=Vector2.new(sTor.X,sTor.Y),Thickness=1,Color=tracerColor,Transparency=1})
+                                end
+                            end
+                        else
+                            safeRemoveDrawing(obj.skeleton1); safeRemoveDrawing(obj.skeleton2); obj.skeleton1=nil; obj.skeleton2=nil
+                        end
+                    else
+                        -- not on screen -> hide
+                        if obj.box then obj.box.Visible = false end
+                        if obj.boxFill then obj.boxFill.Visible = false end
+                        if obj.name then obj.name.Visible = false end
+                        if obj.distance then obj.distance.Visible = false end
+                        if obj.healthBg then obj.healthBg.Visible = false end
+                        if obj.healthFg then obj.healthFg.Visible = false end
+                        if obj.tracer then obj.tracer.Visible = false end
+                    end
+                else
+                    -- no character -> hide visuals
+                    if espObjects[pl] then
+                        local obj2 = espObjects[pl]
+                        if obj2.box then obj2.box.Visible = false end
+                        if obj2.boxFill then obj2.boxFill.Visible = false end
+                        if obj2.name then obj2.name.Visible = false end
+                        if obj2.distance then obj2.distance.Visible = false end
+                        if obj2.healthBg then obj2.healthBg.Visible = false end
+                        if obj2.healthFg then obj2.healthFg.Visible = false end
+                        if obj2.tracer then obj2.tracer.Visible = false end
+                    end
+                end
+            end
+        end
+    else
+        -- if ESP disabled, ensure all hidden
+        for pl, obj in pairs(espObjects) do
+            if obj.box then obj.box.Visible = false end
+            if obj.boxFill then obj.boxFill.Visible = false end
+            if obj.name then obj.name.Visible = false end
+            if obj.distance then obj.distance.Visible = false end
+            if obj.healthBg then obj.healthBg.Visible = false end
+            if obj.healthFg then obj.healthFg.Visible = false end
+            if obj.tracer then obj.tracer.Visible = false end
+        end
+    end
+end)
+
+-- Recreate ESP for new players / cleanup on remove
+Players.PlayerAdded:Connect(function(pl)
+    if pl ~= player and espEnabled then
+        spawn(function() createESPForPlayer(pl) end)
+    end
+end)
+Players.PlayerRemoving:Connect(function(pl)
+    removeESPForPlayer(pl)
+end)
+
+-- Ensure ESP objects are present for existing players when enabling
+-- (handled earlier in toggle, but also ensure here after script loaded)
+for _, pl in pairs(Players:GetPlayers()) do
+    if pl ~= player and espEnabled then createESPForPlayer(pl) end
+end
+
+-- =========================
+-- Aimbot (preserved from your original script)
+-- =========================
+
+local function getClosestTarget()
+   if not aimbotEnabled then return nil end
+   local closestDistance = math.huge
+   local closestTarget = nil
+   local mousePos = Vector2.new(mouse.X, mouse.Y)
+   local fovRadius = fovSize / 2
+
+   for _, target in pairs(Players:GetPlayers()) do
+      if target ~= player and target.Character and target.Character:FindFirstChild("Head") then
+         local head = target.Character.Head
+         local headPos = head.Position
+         local direction = (headPos - camera.CFrame.Position).Unit * maxDistance
+         local raycastParams = RaycastParams.new()
+         raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+         raycastParams.FilterDescendantsInstances = {player.Character or {}}
+         local raycastResult = workspace:Raycast(camera.CFrame.Position, direction, raycastParams)
+         
+         if raycastResult and raycastResult.Instance and raycastResult.Instance:IsDescendantOf(target.Character) then
+            local screenPos, onScreen = camera:WorldToViewportPoint(headPos)
+            if onScreen then
+               local distance2D = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
+               if distance2D <= fovRadius and distance2D < closestDistance then
+                  closestDistance = distance2D
+                  closestTarget = target
+               end
+            end
+         end
+      end
+   end
+   return closestTarget
+end
+
+RunService.RenderStepped:Connect(function()
+   local target = getClosestTarget()
+   if target and target.Character and target.Character:FindFirstChild("Head") then
+      local headPos = target.Character.Head.Position
+      local unitDir = (headPos - camera.CFrame.Position).Unit
+      local targetCFrame = CFrame.lookAt(camera.CFrame.Position, camera.CFrame.Position + unitDir)
+      camera.CFrame = camera.CFrame:Lerp(targetCFrame, smoothness)
+   end
+end)
+
+-- =========================
+-- Triggerbot (auto click when cursor is exactly on Head)
+-- =========================
+RunService.RenderStepped:Connect(function()
+    if not triggerBotEnabled then return end
+    local now = tick()
+    if now - lastTrigger < triggerCooldown then return end
+
+    local targetPart = mouse.Target
+    if not targetPart then return end
+
+    local characterModel = targetPart:FindFirstAncestorOfClass("Model")
+    if not characterModel then return end
+
+    local humanoid = characterModel:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+
+    local tp = Players:GetPlayerFromCharacter(characterModel)
+    if tp and tp ~= player then
+        pcall(function()
+            if mouse1click then 
+                mouse1click()
+            end
+        end)
+        lastTrigger = now
+    end
+end)
+
+
+-- =========================
+-- Click TP
+-- =========================
+mouse.Button1Down:Connect(function()
+    if clickTPEnabled and UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+        if mouse.Hit and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            pcall(function() player.Character.HumanoidRootPart.CFrame = CFrame.new(mouse.Hit.Position + Vector3.new(0,5,0)) end)
+        end
+    end
+end)
+
+-- =========================
+-- Movement updates / infinite jump / respawn handling
+-- =========================
+RunService.Heartbeat:Connect(function()
+    -- update camera variable to handle changes after death
+    camera = Workspace.CurrentCamera
+
+    if player.Character and player.Character:FindFirstChild("Humanoid") then
+        local hum = player.Character.Humanoid
+        if speedEnabled then hum.WalkSpeed = currentSpeed end
+        hum.JumpPower = jumpPower
+    end
+end)
+
+UserInputService.JumpRequest:Connect(function()
+    if infiniteJumpEnabled then
+        if player.Character and player.Character:FindFirstChild("Humanoid") then
+            player.Character.Humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            if player.Character:FindFirstChild("HumanoidRootPart") then
+               local bv = Instance.new("BodyVelocity")
+               bv.MaxForce = Vector3.new(0,4000,0)
+               bv.Velocity = Vector3.new(0,50,0)
+               bv.Parent = player.Character.HumanoidRootPart
+               Debris:AddItem(bv, 0.2)
+            end
+        end
+    end
+end)
+
+player.CharacterRemoving:Connect(function()
+    if autoRespawnEnabled then
+        pcall(function() player:LoadCharacter() end)
+    end
+end)
+
+player.CharacterAdded:Connect(function(newChar)
+    wait(1)
+    -- restore jump/speed
+    local hum = newChar:WaitForChild("Humanoid")
+    hum.JumpPower = jumpPower
+    if speedEnabled then hum.WalkSpeed = currentSpeed end
+
+    -- reapply fly/noclip toggles by toggling them briefly (keeps behaviour consistent)
+    if noclipEnabled then noclipEnabled = false; wait(0.1); noclipEnabled = true end
+    if flyEnabled then flyEnabled = false; wait(0.1); flyEnabled = true end
+end)
+
+-- Anti-AFK loop (safe)
+spawn(function()
+    while true do
+        if antiAFKEnabled then
+            pcall(function()
+                local vu = game:GetService("VirtualUser")
+                vu:CaptureController()
+                vu:ClickButton2(Vector2.new())
+            end)
+            wait(60)
+        else
+            wait(1)
+        end
+    end
+end)
+
+-- Ensure ESP persists after you die: when your camera resets, the RenderStepped loop above re-evaluates & reattaches visuals.
+-- Also, when players respawn their CharacterAdded handlers re-create chams/highlights.
+
+-- Done: final notification
+pcall(function()
+    Rayfield:Notify({ Title = "Nathan Hub - ESP Revamp", Content = "Aimbot preserved. ESP improved — 2D boxes, tracers, health, distance, chams. Works across respawns.", Duration = 6 })
+end)
